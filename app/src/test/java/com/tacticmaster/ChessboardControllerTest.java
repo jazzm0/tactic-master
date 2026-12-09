@@ -474,6 +474,7 @@ public class ChessboardControllerTest {
         chessboardController.cleanup();
 
         verify(puzzleTextViews).cleanup();
+        verify(databaseAccessor).close();
     }
 
     @Test

@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -49,6 +50,7 @@ class DatabaseAccessorTest {
     void setUp() {
         MockitoAnnotations.openMocks(this);
         when(mockDbHelper.openDatabase()).thenReturn(mockDatabase);
+        when(mockDatabase.isOpen()).thenReturn(true);
         databaseAccessor = new DatabaseAccessor(mockDbHelper);
     }
 
@@ -278,5 +280,68 @@ class DatabaseAccessorTest {
 
         databaseAccessor.getPuzzleThemes();
         verify(mockDatabase, times(1)).rawQuery(expectedQuery, null);
+    }
+
+    @Test
+    void testConnectionIsOpenedOnceAndReused() {
+        when(mockDatabase.rawQuery(anyString(), any())).thenReturn(mockCursor);
+
+        databaseAccessor.wasNotSolved("1");
+        databaseAccessor.setSolved("1");
+        databaseAccessor.getPuzzleThemes();
+        databaseAccessor.getPuzzlesWithinRange(1000, 2000, new HashSet<>(), new HashSet<>());
+
+        verify(mockDbHelper, times(1)).openDatabase();
+        verify(mockDatabase, never()).close();
+    }
+
+    @Test
+    void testCloseClosesConnectionAndNextQueryReopens() {
+        when(mockDatabase.rawQuery(anyString(), any())).thenReturn(mockCursor);
+        databaseAccessor.wasNotSolved("1");
+
+        databaseAccessor.close();
+        verify(mockDatabase).close();
+
+        databaseAccessor.wasNotSolved("1");
+        verify(mockDbHelper, times(2)).openDatabase();
+    }
+
+    @Test
+    void testCloseWithoutOpenConnectionIsSafe() {
+        databaseAccessor.close();
+        databaseAccessor.close();
+
+        verify(mockDbHelper, never()).openDatabase();
+    }
+
+    @Test
+    void testAllPuzzleCountIsQueriedOnce() {
+        String query = "SELECT COUNT(*) FROM " + PUZZLE_TABLE_NAME;
+        when(mockDatabase.rawQuery(query, null)).thenReturn(mockCursor);
+        when(mockCursor.moveToFirst()).thenReturn(true);
+        when(mockCursor.getInt(0)).thenReturn(10);
+
+        assertEquals(10, databaseAccessor.getAllPuzzleCount());
+        assertEquals(10, databaseAccessor.getAllPuzzleCount());
+
+        verify(mockDatabase, times(1)).rawQuery(query, null);
+    }
+
+    @Test
+    void testSolvedPuzzleCountIsCachedUntilSetSolved() {
+        String query = "SELECT COUNT(*) FROM " + PUZZLE_TABLE_NAME + " WHERE " + COLUMN_SOLVED + " = 1";
+        when(mockDatabase.rawQuery(query, null)).thenReturn(mockCursor);
+        when(mockCursor.moveToFirst()).thenReturn(true);
+        when(mockCursor.getInt(0)).thenReturn(5, 6);
+
+        assertEquals(5, databaseAccessor.getSolvedPuzzleCount());
+        assertEquals(5, databaseAccessor.getSolvedPuzzleCount());
+        verify(mockDatabase, times(1)).rawQuery(query, null);
+
+        databaseAccessor.setSolved("12345");
+
+        assertEquals(6, databaseAccessor.getSolvedPuzzleCount());
+        verify(mockDatabase, times(2)).rawQuery(query, null);
     }
 }

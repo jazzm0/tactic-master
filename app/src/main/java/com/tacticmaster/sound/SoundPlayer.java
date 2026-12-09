@@ -26,6 +26,17 @@ public final class SoundPlayer {
     private AudioFocusRequest audioFocusRequest;
     private boolean hasAudioFocus = false;
 
+    private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+            lock.lock();
+            try {
+                stopLocked();
+            } finally {
+                lock.unlock();
+            }
+        }
+    };
+
     private SoundPlayer() {
     }
 
@@ -132,45 +143,34 @@ public final class SoundPlayer {
                 return false;
             }
 
+            int result;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                         .setAudioAttributes(attrs)
-                        .setOnAudioFocusChangeListener(focusChange -> {
-                            if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
-                                lock.lock();
-                                try {
-                                    stopLocked();
-                                } finally {
-                                    lock.unlock();
-                                }
-                            }
-                        })
+                        .setOnAudioFocusChangeListener(focusChangeListener)
                         .build();
-                int result = audioManager.requestAudioFocus(audioFocusRequest);
-                hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
-                return hasAudioFocus;
+                result = audioManager.requestAudioFocus(audioFocusRequest);
             } else {
-                int result = audioManager.requestAudioFocus(
-                        focusChange -> {
-                            if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
-                                lock.lock();
-                                try {
-                                    stopLocked();
-                                } finally {
-                                    lock.unlock();
-                                }
-                            }
-                        },
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-                );
-                hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
-                return hasAudioFocus;
+                result = requestAudioFocusLegacy(audioManager, focusChangeListener);
             }
+            hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+            return hasAudioFocus;
         } catch (Exception e) {
             Log.w(TAG, "Error requesting audio focus", e);
             return false;
         }
+    }
+
+    // AudioFocusRequest only exists on API 26+; minSdk is 24, so the deprecated
+    // stream-based calls are still required there. Kept isolated so the suppression is narrow.
+    @SuppressWarnings("deprecation")
+    private static int requestAudioFocusLegacy(AudioManager audioManager, AudioManager.OnAudioFocusChangeListener listener) {
+        return audioManager.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void abandonAudioFocusLegacy(AudioManager audioManager, AudioManager.OnAudioFocusChangeListener listener) {
+        audioManager.abandonAudioFocus(listener);
     }
 
     private void abandonAudioFocus() {
@@ -179,7 +179,9 @@ public final class SoundPlayer {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isNull(audioFocusRequest)) {
                     audioManager.abandonAudioFocusRequest(audioFocusRequest);
                 } else {
-                    audioManager.abandonAudioFocus(null);
+                    // Must pass the same listener used to request focus; passing null
+                    // matched nothing, so focus was never released on API < 26.
+                    abandonAudioFocusLegacy(audioManager, focusChangeListener);
                 }
                 hasAudioFocus = false;
                 Log.d(TAG, "Audio focus abandoned");
