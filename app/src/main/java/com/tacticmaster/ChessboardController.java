@@ -262,6 +262,7 @@ public class ChessboardController implements ChessboardView.PuzzleFinishedListen
      */
     public void cleanup() {
         puzzleTextViews.cleanup();
+        databaseAccessor.close();
         // Release sound player resources
         SoundPlayer.getInstance().release();
         Log.d(TAG, "ChessboardController cleanup completed");

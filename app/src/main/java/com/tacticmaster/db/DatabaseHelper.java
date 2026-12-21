@@ -22,6 +22,8 @@ public class DatabaseHelper extends SQLiteOpenHelper {
 
     public static final String DATABASE_NAME = "puzzle.db";
     private static final int DATABASE_VERSION = 4;
+    static final String CREATE_SOLVED_RATING_INDEX = "CREATE INDEX IF NOT EXISTS idx_puzzle_solved_rating ON "
+            + PUZZLE_TABLE_NAME + "(" + COLUMN_SOLVED + ", " + PuzzleTable.COLUMN_RATING + ")";
     private final Context context;
     private final String databasePath;
 
@@ -83,6 +85,18 @@ public class DatabaseHelper extends SQLiteOpenHelper {
             SQLiteDatabase db = openDatabase();
             db.execSQL("ALTER TABLE " + PUZZLE_TABLE_NAME + " ADD COLUMN " + COLUMN_SOLVED + " INTEGER DEFAULT 0");
             db.close();
+        }
+        ensureIndexes();
+    }
+
+    /**
+     * Creates the indexes the puzzle queries rely on. The bundled database only
+     * has the unique PuzzleId index, so every rating/solved lookup was a full scan.
+     * Idempotent: runs on every start so existing installs pick it up too.
+     */
+    void ensureIndexes() {
+        try (SQLiteDatabase db = openDatabase()) {
+            db.execSQL(CREATE_SOLVED_RATING_INDEX);
         }
     }
 

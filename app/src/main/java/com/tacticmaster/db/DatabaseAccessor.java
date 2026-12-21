@@ -24,6 +24,15 @@ public class DatabaseAccessor {
 
     private final DatabaseHelper dbHelper;
 
+    // A single connection is kept for the accessor's lifetime; opening the 36 MB
+    // database for every query was a significant cost on the render path.
+    private SQLiteDatabase database;
+
+    // The bundled puzzle set never changes at runtime, and the solved count only
+    // changes through setSolved(), so both are cached. -1 means "not loaded yet".
+    private int allPuzzleCount = -1;
+    private int solvedPuzzleCount = -1;
+
     public DatabaseAccessor(DatabaseHelper dbHelper) {
         this.dbHelper = dbHelper;
         try {
@@ -33,37 +42,55 @@ public class DatabaseAccessor {
         }
     }
 
+    private SQLiteDatabase getDatabase() {
+        if (isNull(database) || !database.isOpen()) {
+            database = dbHelper.openDatabase();
+        }
+        return database;
+    }
+
+    /**
+     * Closes the shared connection. The accessor reopens it lazily if used again.
+     */
+    public void close() {
+        if (!isNull(database) && database.isOpen()) {
+            database.close();
+        }
+        database = null;
+    }
+
     public boolean wasNotSolved(String puzzleId) {
-        try (SQLiteDatabase db = dbHelper.openDatabase()) {
-            String query = "SELECT " + COLUMN_SOLVED + " FROM " + PUZZLE_TABLE_NAME + " WHERE " + COLUMN_PUZZLE_ID + " = ?";
-            try (Cursor cursor = db.rawQuery(query, new String[]{puzzleId})) {
-                if (cursor.moveToFirst()) {
-                    return cursor.getInt(0) != 1;
-                }
+        SQLiteDatabase db = getDatabase();
+        String query = "SELECT " + COLUMN_SOLVED + " FROM " + PUZZLE_TABLE_NAME + " WHERE " + COLUMN_PUZZLE_ID + " = ?";
+        try (Cursor cursor = db.rawQuery(query, new String[]{puzzleId})) {
+            if (cursor.moveToFirst()) {
+                return cursor.getInt(0) != 1;
             }
         }
         return true;
     }
 
     public void setSolved(String puzzleId) {
-        try (SQLiteDatabase db = dbHelper.openDatabase()) {
-            db.execSQL("UPDATE " + PUZZLE_TABLE_NAME + " SET " + COLUMN_SOLVED + " = 1 WHERE " + COLUMN_PUZZLE_ID + " = ?", new String[]{puzzleId});
-        }
+        getDatabase().execSQL("UPDATE " + PUZZLE_TABLE_NAME + " SET " + COLUMN_SOLVED + " = 1 WHERE " + COLUMN_PUZZLE_ID + " = ?", new String[]{puzzleId});
+        solvedPuzzleCount = -1;
     }
 
     public int getSolvedPuzzleCount() {
-        try (SQLiteDatabase db = dbHelper.openDatabase();
-             Cursor cursor = db.rawQuery("SELECT COUNT(*) FROM " + PUZZLE_TABLE_NAME + " WHERE " + COLUMN_SOLVED + " = 1", null)) {
-            if (cursor.moveToFirst()) {
-                return cursor.getInt(0);
-            }
+        if (solvedPuzzleCount < 0) {
+            solvedPuzzleCount = queryCount("SELECT COUNT(*) FROM " + PUZZLE_TABLE_NAME + " WHERE " + COLUMN_SOLVED + " = 1");
         }
-        return 0;
+        return solvedPuzzleCount;
     }
 
     public int getAllPuzzleCount() {
-        try (SQLiteDatabase db = dbHelper.openDatabase();
-             Cursor cursor = db.rawQuery("SELECT COUNT(*) FROM " + PUZZLE_TABLE_NAME, null)) {
+        if (allPuzzleCount < 0) {
+            allPuzzleCount = queryCount("SELECT COUNT(*) FROM " + PUZZLE_TABLE_NAME);
+        }
+        return allPuzzleCount;
+    }
+
+    private int queryCount(String query) {
+        try (Cursor cursor = getDatabase().rawQuery(query, null)) {
             if (cursor.moveToFirst()) {
                 return cursor.getInt(0);
             }
@@ -72,54 +99,52 @@ public class DatabaseAccessor {
     }
 
     public List<Puzzle> getPuzzlesWithinRange(int lowestRating, int highestRating, Set<String> excludedPuzzleIds, Set<String> themes) {
-        try (SQLiteDatabase db = dbHelper.openDatabase()) {
-            List<String> selectionArgs = new ArrayList<>();
+        SQLiteDatabase db = getDatabase();
+        List<String> selectionArgs = new ArrayList<>();
 
-            StringBuilder queryBuilder = new StringBuilder("SELECT * FROM " + PUZZLE_TABLE_NAME +
-                    " WHERE " + COLUMN_RATING + " >= ?" +
-                    " AND " + COLUMN_RATING + " <= ?" +
-                    " AND " + COLUMN_SOLVED + " = 0");
-            selectionArgs.add(String.valueOf(lowestRating));
-            selectionArgs.add(String.valueOf(highestRating));
+        StringBuilder queryBuilder = new StringBuilder("SELECT * FROM " + PUZZLE_TABLE_NAME +
+                " WHERE " + COLUMN_RATING + " >= ?" +
+                " AND " + COLUMN_RATING + " <= ?" +
+                " AND " + COLUMN_SOLVED + " = 0");
+        selectionArgs.add(String.valueOf(lowestRating));
+        selectionArgs.add(String.valueOf(highestRating));
 
-            if (!excludedPuzzleIds.isEmpty()) {
-                StringBuilder placeholders = new StringBuilder();
-                for (int i = 0; i < excludedPuzzleIds.size(); i++) {
-                    if (i > 0) {
-                        placeholders.append(",");
-                    }
-                    placeholders.append("?");
+        if (!excludedPuzzleIds.isEmpty()) {
+            StringBuilder placeholders = new StringBuilder();
+            for (int i = 0; i < excludedPuzzleIds.size(); i++) {
+                if (i > 0) {
+                    placeholders.append(",");
                 }
-                queryBuilder.append(" AND ").append(COLUMN_PUZZLE_ID).append(" NOT IN (").append(placeholders).append(")");
-                selectionArgs.addAll(excludedPuzzleIds);
+                placeholders.append("?");
             }
-
-            if (!isNull(themes) && !themes.isEmpty()) {
-                queryBuilder.append(" AND (");
-                for (String theme : themes) {
-                    queryBuilder.append("(' ' || ").append(COLUMN_THEMES).append(" || ' ') LIKE ? OR ");
-                    selectionArgs.add("% " + theme + " %");
-                }
-                queryBuilder.setLength(queryBuilder.length() - 4);
-                queryBuilder.append(")");
-            }
-
-            queryBuilder.append(" GROUP BY ").append(COLUMN_RATING).append(" ORDER BY RANDOM() LIMIT 5");
-
-            return executeQuery(db, queryBuilder.toString(), selectionArgs.toArray(new String[0]));
+            queryBuilder.append(" AND ").append(COLUMN_PUZZLE_ID).append(" NOT IN (").append(placeholders).append(")");
+            selectionArgs.addAll(excludedPuzzleIds);
         }
+
+        if (!isNull(themes) && !themes.isEmpty()) {
+            queryBuilder.append(" AND (");
+            for (String theme : themes) {
+                queryBuilder.append("(' ' || ").append(COLUMN_THEMES).append(" || ' ') LIKE ? OR ");
+                selectionArgs.add("% " + theme + " %");
+            }
+            queryBuilder.setLength(queryBuilder.length() - 4);
+            queryBuilder.append(")");
+        }
+
+        queryBuilder.append(" GROUP BY ").append(COLUMN_RATING).append(" ORDER BY RANDOM() LIMIT 5");
+
+        return executeQuery(db, queryBuilder.toString(), selectionArgs.toArray(new String[0]));
     }
 
     public Puzzle getPuzzleById(String puzzleId) throws NoSuchElementException {
-        try (SQLiteDatabase db = dbHelper.openDatabase()) {
-            String query = "SELECT * FROM " + PUZZLE_TABLE_NAME +
-                    " WHERE " + COLUMN_PUZZLE_ID + " = ?";
-            List<Puzzle> puzzles = executeQuery(db, query, new String[]{puzzleId});
-            if (puzzles.isEmpty()) {
-                throw new NoSuchElementException("Puzzle ID " + puzzleId + " not found");
-            }
-            return puzzles.get(0);
+        SQLiteDatabase db = getDatabase();
+        String query = "SELECT * FROM " + PUZZLE_TABLE_NAME +
+                " WHERE " + COLUMN_PUZZLE_ID + " = ?";
+        List<Puzzle> puzzles = executeQuery(db, query, new String[]{puzzleId});
+        if (puzzles.isEmpty()) {
+            throw new NoSuchElementException("Puzzle ID " + puzzleId + " not found");
         }
+        return puzzles.get(0);
     }
 
     private List<Puzzle> executeQuery(SQLiteDatabase db, String query, String[] selectionArgs) {
@@ -150,7 +175,7 @@ public class DatabaseAccessor {
     public Set<String> getPuzzleThemes() {
         String query = "SELECT DISTINCT " + COLUMN_THEMES + " FROM " + PUZZLE_TABLE_NAME + " WHERE " + COLUMN_THEMES + " IS NOT NULL AND " + COLUMN_THEMES + " != '' AND " + COLUMN_SOLVED + " = 0";
 
-        try (SQLiteDatabase db = dbHelper.openDatabase(); Cursor cursor = db.rawQuery(query, null)) {
+        try (Cursor cursor = getDatabase().rawQuery(query, null)) {
             Set<String> newThemes = ConcurrentHashMap.newKeySet();
             int themesIndex = cursor.getColumnIndex(COLUMN_THEMES);
             while (cursor.moveToNext()) {

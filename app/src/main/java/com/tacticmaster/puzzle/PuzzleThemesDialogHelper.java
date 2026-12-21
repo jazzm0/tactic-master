@@ -16,6 +16,7 @@ import com.tacticmaster.db.DatabaseAccessor;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public class PuzzleThemesDialogHelper {
@@ -23,6 +24,11 @@ public class PuzzleThemesDialogHelper {
     private final PuzzleFilter puzzleFilter;
     private final PuzzleThemesListener puzzleThemesListener;
     private final Set<String> selectedThemes = new HashSet<>();
+
+    // Computing the groups scans every distinct theme string in the database
+    // (~120 ms on desktop, far more on a phone). prepareDialogContent() runs on every
+    // puzzle render, so the result is computed once and reused.
+    private Map<String, Set<String>> themeGroups;
 
     public interface PuzzleThemesListener {
         void onThemesUpdated(Set<String> themes);
@@ -34,6 +40,13 @@ public class PuzzleThemesDialogHelper {
 
     }
 
+    private Map<String, Set<String>> getThemeGroups() {
+        if (isNull(themeGroups)) {
+            themeGroups = puzzleFilter.getThemeGroups();
+        }
+        return themeGroups;
+    }
+
     private void setDialogButtonColors(Context context, AlertDialog dialog) {
         int color = context.getResources().getColor(android.R.color.darker_gray, null);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(color);
@@ -42,7 +55,7 @@ public class PuzzleThemesDialogHelper {
     }
 
     public void prepareDialogContent(Context context, MaterialButton filterButton, MaterialAutoCompleteTextView filterDropdown, Runnable callback) {
-        List<String> categoryKeys = new ArrayList<>(puzzleFilter.getThemeGroups().keySet());
+        List<String> categoryKeys = new ArrayList<>(getThemeGroups().keySet());
         String[] displayLabels = new String[categoryKeys.size()];
         for (int i = 0; i < categoryKeys.size(); i++) {
             displayLabels[i] = context.getString(PuzzleFilter.getCategoryLabelRes(categoryKeys.get(i)));
@@ -71,7 +84,7 @@ public class PuzzleThemesDialogHelper {
                     .setPositiveButton(R.string.dialog_done, (dialog, which) -> {
                         Set<String> allThemesInGroup = new HashSet<>();
                         selectedThemes.forEach(theme -> {
-                            var themeGroup = puzzleFilter.getThemeGroups().get(theme);
+                            var themeGroup = getThemeGroups().get(theme);
                             if (!isNull(themeGroup)) {
                                 allThemesInGroup.addAll(themeGroup);
                             }

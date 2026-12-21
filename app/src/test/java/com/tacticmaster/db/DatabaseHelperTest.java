@@ -4,7 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.content.Context;
@@ -94,5 +97,25 @@ class DatabaseHelperTest {
             assertFalse(Error.class.isAssignableFrom(t),
                     "createDatabase must not declare java.lang.Error: " + t);
         }
+    }
+
+    @Test
+    void testEnsureIndexesCreatesSolvedRatingIndexAndClosesConnection() {
+        DatabaseHelper helper = spy(new DatabaseHelper(mockContext));
+        SQLiteDatabase mockDb = mock(SQLiteDatabase.class);
+        doReturn(mockDb).when(helper).openDatabase();
+
+        helper.ensureIndexes();
+
+        verify(mockDb).execSQL(DatabaseHelper.CREATE_SOLVED_RATING_INDEX);
+        verify(mockDb).close();
+    }
+
+    @Test
+    void testSolvedRatingIndexIsIdempotentAndCoversQueryColumns() {
+        String sql = DatabaseHelper.CREATE_SOLVED_RATING_INDEX;
+        assertTrue(sql.contains("IF NOT EXISTS"), "Index creation runs on every start, must be idempotent: " + sql);
+        assertTrue(sql.contains("(" + PuzzleTable.COLUMN_SOLVED + ", " + PuzzleTable.COLUMN_RATING + ")"),
+                "Index must lead with solved, then rating: " + sql);
     }
 }
